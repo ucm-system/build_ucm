@@ -1,29 +1,23 @@
 name: Build UCM Wheels
 
+# Build wheels inside the target runtime image (the same image the wheel will
+# be installed into). This mirrors the upstream UCM pipeline:
+#   .github/release/docker/Dockerfile.builder-mirror = FROM ${BASE_IMAGE}
+# A missing CANN/CUDA toolchain is a hard failure; there is no simu fallback.
+
 on:
-  # Issue 触发 - 当 Issue 被创建或编辑时
   issues:
     types: [opened, edited]
 
-  # 手动触发 - 用于测试或重新构建
   workflow_dispatch:
     inputs:
-      ucm_ref:
-        description: 'UCM branch, tag or commit SHA'
-        required: true
-        default: 'main'
+      base_image:
+        description: 'Target runtime image (leave empty only for host simu)'
+        required: false
+        default: ''
         type: string
-      python_version:
-        description: 'Python version (e.g., 3.11, 3.12)'
-        required: true
-        default: '3.11'
-        type: choice
-        options:
-          - '3.11'
-          - '3.12'
-          - '3.13'
       platform:
-        description: 'Target platform (simu, cuda, ascend)'
+        description: 'Target platform'
         required: true
         default: 'simu'
         type: choice
@@ -31,550 +25,542 @@ on:
           - 'simu'
           - 'cuda'
           - 'ascend'
+          - 'ascend-a3'
+          - 'ascend-a5'
+      arch:
+        description: 'Target arch: auto, amd64 or arm64'
+        required: false
+        default: 'auto'
+        type: string
+      ucm_repo:
+        description: 'UCM repository as owner/name (private forks supported)'
+        required: false
+        default: 'ModelEngine-Group/unified-cache-management'
+        type: string
+      ucm_ref:
+        description: 'UCM branch, tag or commit SHA'
+        required: false
+        default: 'develop'
+        type: string
+      python_version:
+        description: 'auto, or X.Y which must match the base image interpreter'
+        required: false
+        default: 'auto'
+        type: string
       upload_to_release:
         description: 'Upload wheels to GitHub Release'
         required: true
         default: true
         type: boolean
+      sparse:
+        description: 'Enable UCM sparse/custom-op build (ascend only)'
+        required: true
+        default: false
+        type: boolean
+      dist_name:
+        description: 'Wheel distribution name'
+        required: false
+        default: 'uc-manager'
+        type: string
 
-env:
-  UCM_REPO: https://github.com/ModelEngine-Group/unified-cache-management.git
+concurrency:
+  group: ucm-build-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
-  contents: write      # 创建 releases 和 tags
-  issues: write        # 评论 issue
-  actions: read        # 读取 actions
+  contents: read
 
 jobs:
-  # 解析配置参数
   parse-config:
     runs-on: ubuntu-latest
-    # Issue 触发时，检查是否包含构建请求
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.issue.body, 'build_config:')
+    permissions:
+      contents: read
+      issues: write
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' &&
+       contains(github.event.issue.body || '', 'build_config:') &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
+                github.event.issue.author_association))
     outputs:
-      ucm_ref: ${{ steps.parse.outputs.ucm_ref }}
-      python_version: ${{ steps.parse.outputs.python_version }}
-      platform: ${{ steps.parse.outputs.platform }}
-      upload_to_release: ${{ steps.parse.outputs.upload_to_release }}
+      config: ${{ steps.parse.outputs.config }}
+      targets: ${{ steps.parse.outputs.targets }}
+      matrix: ${{ steps.parse.outputs.matrix }}
       issue_number: ${{ steps.parse.outputs.issue_number }}
+      has_targets: ${{ steps.parse.outputs.has_targets }}
+      platform: ${{ steps.parse.outputs.platform }}
+      ucm_ref: ${{ steps.parse.outputs.ucm_ref }}
 
     steps:
-      - name: Parse configuration
+      - name: Checkout build scripts
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PyYAML
+        run: python -m pip install --disable-pip-version-check pyyaml==6.0.2
+
+      - name: Test config parser
+        run: python -m unittest scripts.tests.test_parse_config
+
+      - name: Parse build_config
         id: parse
-        run: |
-          python3 << 'PYEOF'
-          import os
-          import re
-
-          event_name = os.environ.get('GITHUB_EVENT_NAME', '')
-
-          if event_name == 'workflow_dispatch':
-              # workflow_dispatch: 使用 inputs 环境变量
-              ucm_ref = os.environ.get('INPUT_UCM_REF', 'main')
-              python_version = os.environ.get('INPUT_PYTHON_VERSION', '3.11')
-              platform = os.environ.get('INPUT_PLATFORM', 'simu')
-              upload_to_release = os.environ.get('INPUT_UPLOAD_TO_RELEASE', 'true')
-              issue_number = '0'
-          else:
-              # Issue 触发: 从 event 文件解析
-              import json
-              with open(os.environ.get('GITHUB_EVENT_PATH', '/github/workflow/event.json')) as f:
-                  event = json.load(f)
-
-              issue_body = event.get('issue', {}).get('body', '')
-              issue_number = str(event.get('issue', {}).get('number', '0'))
-
-              # 默认值
-              ucm_ref = 'main'
-              python_version = '3.11'
-              platform = 'simu'
-              upload_to_release = 'true'
-
-              # 解析 build_config YAML 块
-              config_block_match = re.search(
-                  r'build_config:\s*\n(.*?)(?:\n```|\n---|\n\*{3,}|\Z)',
-                  issue_body,
-                  re.DOTALL
-              )
-
-              if config_block_match:
-                  config_block = config_block_match.group(1)
-                  for line in config_block.split('\n'):
-                      line = line.strip()
-                      if not line or line.startswith('#'):
-                          continue
-
-                      if line.startswith('ucm_ref:'):
-                          ucm_ref = line.split(':', 1)[1].strip()
-                      elif line.startswith('python_version:'):
-                          py_val = line.split(':', 1)[1].strip()
-                          py_val = re.sub(r'^["\']|["\']$', '', py_val)
-                          python_version = py_val
-                      elif line.startswith('platform:'):
-                          platform = line.split(':', 1)[1].strip()
-                      elif line.startswith('upload_to_release:'):
-                          upload_to_release = line.split(':', 1)[1].strip().lower()
-
-              print(f"Parsing Issue #{issue_number}...")
-              print(f"  UCM Ref: {ucm_ref}")
-              print(f"  Python Version: {python_version}")
-              print(f"  Platform: {platform}")
-              print(f"  Upload to Release: {upload_to_release}")
-
-          # 写入 GITHUB_OUTPUT
-          with open(os.environ.get('GITHUB_OUTPUT', '/dev/null'), 'a') as f:
-              f.write(f"ucm_ref={ucm_ref}\n")
-              f.write(f"python_version={python_version}\n")
-              f.write(f"platform={platform}\n")
-              f.write(f"upload_to_release={upload_to_release}\n")
-              f.write(f"issue_number={issue_number}\n")
-          PYEOF
         env:
+          INPUT_BASE_IMAGE: ${{ inputs.base_image }}
+          INPUT_PLATFORM: ${{ inputs.platform }}
+          INPUT_ARCH: ${{ inputs.arch }}
+          INPUT_UCM_REPO: ${{ inputs.ucm_repo }}
           INPUT_UCM_REF: ${{ inputs.ucm_ref }}
           INPUT_PYTHON_VERSION: ${{ inputs.python_version }}
-          INPUT_PLATFORM: ${{ inputs.platform }}
           INPUT_UPLOAD_TO_RELEASE: ${{ inputs.upload_to_release }}
+          INPUT_SPARSE: ${{ inputs.sparse }}
+          INPUT_DIST_NAME: ${{ inputs.dist_name }}
+        run: python scripts/parse_config.py
 
-  # SIMU 模式构建 - 纯 CPU，无 GPU/NPU 依赖
-  build-simu:
+      - name: Comment parse failure
+        if: failure() && github.event_name == 'issues'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let message = 'Failed to parse build_config.';
+            try {
+              message = fs.readFileSync('parse-error.txt', 'utf8');
+            } catch (error) {
+              message += `\n${error.message}`;
+            }
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `## ❌ Build request rejected\n\n\`\`\`\n${message.trim()}\n\`\`\`\n\n修正配置后编辑本 Issue 即可重试。`
+            });
+
+  build:
     needs: parse-config
-    if: needs.parse-config.outputs.platform == 'simu'
+    if: needs.parse-config.outputs.has_targets == 'true'
     runs-on: ${{ matrix.runner }}
-
+    timeout-minutes: 180
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            arch: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: aarch64
+      matrix: ${{ fromJSON(needs.parse-config.outputs.matrix) }}
 
     steps:
-      - name: Checkout build_ucm repo
+      - name: Checkout build scripts
         uses: actions/checkout@v4
-
-      - name: Setup Python ${{ needs.parse-config.outputs.python_version }}
-        uses: actions/setup-python@v5
         with:
-          python-version: ${{ needs.parse-config.outputs.python_version }}
+          path: builder
+          persist-credentials: false
 
-      - name: Install build tools
-        run: |
-          python -m pip install --upgrade pip
-          pip install build wheel setuptools cmake ninja
-
-      - name: Clone UCM repository
-        run: |
-          git clone --depth 1 --branch ${{ needs.parse-config.outputs.ucm_ref }} $UCM_REPO ucm
-          cd ucm
-          echo "UCM commit: $(git rev-parse HEAD)"
-
-      - name: Build wheel (simu mode)
-        run: |
-          cd ucm
-          export PLATFORM="simu"
-          rm -rf build dist *.egg-info
-          python -m build --wheel --no-isolation
-
-      - name: List built wheels
-        run: |
-          cd ucm
-          ls -la dist/
-          for f in dist/*.whl; do
-            echo "  $(basename $f)"
-          done
-
-      - name: Upload wheel artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: wheel-simu-${{ matrix.arch }}-py${{ needs.parse-config.outputs.python_version }}
-          path: ucm/dist/*.whl
-          retention-days: 30
-
-  # SIMU 模式验证
-  verify-simu:
-    needs: [parse-config, build-simu]
-    if: needs.parse-config.outputs.platform == 'simu'
-    runs-on: ${{ matrix.runner }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            arch: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: aarch64
-
-    steps:
-      - name: Download wheel artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: wheel-simu-${{ matrix.arch }}-py${{ needs.parse-config.outputs.python_version }}
-          path: wheels
-
-      - name: Setup Python ${{ needs.parse-config.outputs.python_version }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ needs.parse-config.outputs.python_version }}
-
-      - name: Install and verify wheel
-        run: |
-          pip install wheels/*.whl
-          python -c "import ucm; print('✅ UCM imported successfully')"
-          python -c "import ucm, os; print(f'Location: {ucm.__file__}')"
-
-      - name: Platform info
-        run: |
-          echo "Platform: $(uname -m)"
-          echo "Python: $(python --version)"
-
-  # CUDA 模式构建 - 需要 CUDA Toolkit
-  build-cuda:
-    needs: parse-config
-    if: needs.parse-config.outputs.platform == 'cuda'
-    runs-on: ubuntu-latest
-    # 使用 NVIDIA CUDA 容器镜像
-    container:
-      image: nvidia/cuda:12.4-devel-ubuntu22.04
-
-    steps:
-      - name: Checkout build_ucm repo
+      - name: Checkout UCM source
         uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.ucm_repo }}
+          ref: ${{ matrix.ucm_ref }}
+          # A fine-grained PAT (UCM_REPO_TOKEN, Contents: read) is required for
+          # private repositories. It is only used by this checkout step.
+          token: ${{ secrets.UCM_REPO_TOKEN || github.token }}
+          path: ucm-src
+          fetch-depth: 1
+          persist-credentials: false
 
-      - name: Install Python and build tools
+      - name: Resolve UCM commit
+        id: source
         run: |
-          apt-get update
-          apt-get install -y software-properties-common curl
-          add-apt-repository -y ppa:deadsnakes/ppa
-          apt-get update
-          apt-get install -y python${{ needs.parse-config.outputs.python_version }} python${{ needs.parse-config.outputs.python_version }}-dev python${{ needs.parse-config.outputs.python_version }}-venv
-          curl -sS https://bootstrap.pypa.io/get-pip.py | python${{ needs.parse-config.outputs.python_version }}
-          python${{ needs.parse-config.outputs.python_version }} -m pip install --break-system-packages build wheel setuptools cmake ninja pybind11 torch
+          set -euo pipefail
+          echo "commit=$(git -C ucm-src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(git -C ucm-src log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
 
-      - name: Clone UCM repository
+      - name: Free disk space
+        if: matrix.base_image != ''
         run: |
-          git clone --depth 1 --branch ${{ needs.parse-config.outputs.ucm_ref }} $UCM_REPO ucm
-          cd ucm
-          echo "UCM commit: $(git rev-parse HEAD)"
+          set -euo pipefail
+          echo "Disk before cleanup:"
+          df -h /
+          # The target runtime image is large (8+ GB compressed).  Remove
+          # preinstalled toolchains and cached images before pulling it.
+          sudo rm -rf /opt/hostedtoolcache /usr/share/dotnet \
+            /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /usr/local/share/boost /usr/share/swift
+          docker system prune -af || true
+          echo "Disk after cleanup:"
+          df -h /
 
-      # 方案 A：尝试在容器中编译 CUDA（如果没有 GPU 会失败或生成 simu 版本）
-      # 方案 B：如果失败，使用预编译的 .so 文件（需要提前上传到 Release）
-      - name: Build wheel (CUDA mode - try compile first)
-        id: cuda-build
+      - name: Log in to Quay (optional)
+        if: matrix.base_image != '' && startsWith(matrix.base_image, 'quay.io/')
         env:
-          PLATFORM: cuda
-          CUDA_HOME: /usr/local/cuda
-          CUDA_PATH: /usr/local/cuda
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
         run: |
-          cd ucm
-          rm -rf build dist *.egg-info
-          # 尝试 CUDA 编译
-          export CFLAGS="-O2 -fno-lto"
-          export CXXFLAGS="-O2 -fno-lto"
-          python${{ needs.parse-config.outputs.python_version }} -m build --wheel --no-isolation || echo "CUDA compile may need GPU, checking fallback..."
-
-      - name: Check if CUDA .so was built
-        id: check-cuda-so
-        run: |
-          cd ucm
-          if ls dist/*.whl 1>/dev/null 2>&1; then
-            # 检查 wheel 中是否有 CUDA .so
-            unzip -l dist/*.whl | grep -E "ucmtrans.*\.so|hamming.*\.so" || echo "No CUDA .so found"
-            echo "cuda_so_found=false" >> $GITHUB_OUTPUT
+          set -euo pipefail
+          if [ -n "${QUAY_USERNAME}" ] && [ -n "${QUAY_TOKEN}" ]; then
+            echo "${QUAY_TOKEN}" | docker login quay.io \
+              --username "${QUAY_USERNAME}" --password-stdin
           else
-            echo "cuda_so_found=false" >> $GITHUB_OUTPUT
+            echo "No Quay credentials configured; pulling anonymously"
           fi
 
-      # 方案 B：下载预编译的 CUDA .so 并合并
-      - name: Download prebuilt CUDA .so (fallback)
-        if: steps.check-cuda-so.outputs.cuda_so_found != 'true'
-        run: |
-          echo "⚠️ CUDA compilation without GPU may not produce real CUDA .so"
-          echo "Consider using prebuilt .so from previous GPU builds"
-          # 如果有预编译的 Release，可以下载并合并
-          # gh release download cuda-prebuilt-so --pattern "*.so" --dir ucm/ucm/shared/trans/
-          echo "For real CUDA builds, use self-hosted runner with GPU or prebuilt .so files"
-
-      - name: List built wheels
-        run: |
-          cd ucm
-          ls -la dist/
-          for f in dist/*.whl; do
-            echo "  $(basename $f)"
-          done
-
-      - name: Upload wheel artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: wheel-cuda-x86_64-py${{ needs.parse-config.outputs.python_version }}
-          path: ucm/dist/*.whl
-          retention-days: 30
-
-  # CUDA 模式验证 (基础验证，无 GPU)
-  verify-cuda:
-    needs: [parse-config, build-cuda]
-    if: needs.parse-config.outputs.platform == 'cuda'
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Download wheel artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: wheel-cuda-x86_64-py${{ needs.parse-config.outputs.python_version }}
-          path: wheels
-
-      - name: Setup Python ${{ needs.parse-config.outputs.python_version }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ needs.parse-config.outputs.python_version }}
-
-      - name: Basic verification (import check)
-        run: |
-          pip install wheels/*.whl
-          python -c "import ucm; print('✅ UCM imported successfully')"
-          echo "Note: CUDA kernels require GPU runtime to execute"
-
-  # Ascend 模式构建 - 需要 CANN Toolkit (ARM64)
-  build-ascend:
-    needs: parse-config
-    if: needs.parse-config.outputs.platform == 'ascend'
-    runs-on: ubuntu-24.04-arm
-    # 注意：实际构建需要预配置的 Ascend 环境
-    # 这里使用基础镜像，实际部署需要使用华为提供的 CANN 镜像
-
-    steps:
-      - name: Checkout build_ucm repo
-        uses: actions/checkout@v4
-
-      - name: Setup Python ${{ needs.parse-config.outputs.python_version }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ needs.parse-config.outputs.python_version }}
-
-      - name: Install build tools
-        run: |
-          python -m pip install --upgrade pip
-          pip install build wheel setuptools cmake ninja
-
-      - name: Clone UCM repository
-        run: |
-          git clone --depth 1 --branch ${{ needs.parse-config.outputs.ucm_ref }} $UCM_REPO ucm
-          cd ucm
-          echo "UCM commit: $(git rev-parse HEAD)"
-
-      - name: Check Ascend environment
-        run: |
-          echo "Checking Ascend CANN environment..."
-          # 检查 CANN 是否安装
-          if [ -d "/usr/local/Ascend/ascend-toolkit" ]; then
-            echo "CANN found at /usr/local/Ascend/ascend-toolkit"
-            ls -la /usr/local/Ascend/ascend-toolkit/latest/lib64/
-          else
-            echo "⚠️ CANN not found - using simu mode fallback"
-            echo "Note: Real Ascend build requires CANN toolkit"
-          fi
-
-      - name: Build wheel (Ascend mode)
+      - name: Pull base image
+        if: matrix.base_image != ''
+        id: image
         env:
-          PLATFORM: ascend
+          BASE_IMAGE: ${{ matrix.base_image }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          cd ucm
-          # 如果 CANN 存在则使用 ascend，否则 fallback 到 simu
-          if [ -d "/usr/local/Ascend/ascend-toolkit" ]; then
-            export PLATFORM="ascend"
-            export ASCEND_ROOT="/usr/local/Ascend/ascend-toolkit/latest"
-          else
-            echo "⚠️ Fallback to simu mode"
-            export PLATFORM="simu"
+          set -euo pipefail
+          mkdir -p out
+          docker pull --platform "linux/${ARCH}" "${BASE_IMAGE}"
+          actual_arch="$(docker image inspect --format '{{.Architecture}}' "${BASE_IMAGE}")"
+          if [ "${actual_arch}" != "${ARCH}" ]; then
+            echo "::error::base_image architecture is ${actual_arch}, requested ${ARCH}"
+            exit 1
           fi
-          rm -rf build dist *.egg-info
-          python -m build --wheel --no-isolation
+          digests="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+            "${BASE_IMAGE}")"
+          digest="$(printf '%s\n' "${digests}" | sed -n '1p')"
+          if [ -z "${digest}" ]; then
+            digest="${BASE_IMAGE}"
+          fi
+          size="$(docker image inspect --format '{{.Size}}' "${BASE_IMAGE}")"
+          python3 - "${BASE_IMAGE}" "${digest}" "${actual_arch}" "${size}" <<'PY' > out/image-info.json
+          import json
+          import sys
 
-      - name: List built wheels
+          image, digest, arch, size = sys.argv[1:]
+          print(json.dumps({
+              "base_image": image,
+              "digest": digest,
+              "arch": arch,
+              "size_bytes": int(size),
+          }, indent=2, sort_keys=True))
+          PY
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "image=${BASE_IMAGE}" >> "$GITHUB_OUTPUT"
+          df -h /
+
+      - name: Build wheel in base image
+        if: matrix.base_image != ''
+        env:
+          BASE_IMAGE: ${{ matrix.base_image }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          PYTHON_VERSION: ${{ matrix.python_version }}
+          SPARSE: ${{ matrix.sparse }}
+          DIST_NAME: ${{ matrix.dist_name }}
+          UCM_REPO: ${{ matrix.ucm_repo }}
+          UCM_REF: ${{ matrix.ucm_ref }}
+          UCM_COMMIT: ${{ steps.source.outputs.commit }}
+          SOURCE_DATE_EPOCH: ${{ steps.source.outputs.epoch }}
         run: |
-          cd ucm
-          ls -la dist/
-          for f in dist/*.whl; do
-            echo "  $(basename $f)"
-          done
+          set -euo pipefail
+          mkdir -p out
+          docker run --rm --platform "linux/${ARCH}" \
+            --entrypoint /bin/bash \
+            -v "${GITHUB_WORKSPACE}/ucm-src:/src:ro" \
+            -v "${GITHUB_WORKSPACE}/builder:/builder:ro" \
+            -v "${GITHUB_WORKSPACE}/out:/out" \
+            -e PLATFORM -e ARCH -e PYTHON_VERSION -e SPARSE -e DIST_NAME \
+            -e BASE_IMAGE -e IMAGE_DIGEST -e UCM_REPO -e UCM_REF -e UCM_COMMIT \
+            -e SOURCE_DATE_EPOCH \
+            "${BASE_IMAGE}" /builder/scripts/build_in_image.sh 2>&1 \
+            | tee out/build.log
 
-      - name: Upload wheel artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: wheel-ascend-aarch64-py${{ needs.parse-config.outputs.python_version }}
-          path: ucm/dist/*.whl
-          retention-days: 30
-
-  # Ascend 模式验证
-  verify-ascend:
-    needs: [parse-config, build-ascend]
-    if: needs.parse-config.outputs.platform == 'ascend'
-    runs-on: ubuntu-24.04-arm
-
-    steps:
-      - name: Download wheel artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: wheel-ascend-aarch64-py${{ needs.parse-config.outputs.python_version }}
-          path: wheels
-
-      - name: Setup Python ${{ needs.parse-config.outputs.python_version }}
+      - name: Setup Python (host simu)
+        if: matrix.base_image == ''
         uses: actions/setup-python@v5
         with:
-          python-version: ${{ needs.parse-config.outputs.python_version }}
+          python-version: ${{ matrix.python_version }}
 
-      - name: Basic verification
+      - name: Build wheel on host (simu)
+        if: matrix.base_image == ''
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          PYTHON_VERSION: ${{ matrix.python_version }}
+          SPARSE: ${{ matrix.sparse }}
+          DIST_NAME: ${{ matrix.dist_name }}
+          UCM_REPO: ${{ matrix.ucm_repo }}
+          UCM_REF: ${{ matrix.ucm_ref }}
+          UCM_COMMIT: ${{ steps.source.outputs.commit }}
+          SOURCE_DATE_EPOCH: ${{ steps.source.outputs.epoch }}
         run: |
-          pip install wheels/*.whl
-          python -c "import ucm; print('✅ UCM imported successfully')"
-          echo "Note: Ascend kernels require NPU runtime to execute"
+          set -euo pipefail
+          mkdir -p out
+          SRC_DIR="${GITHUB_WORKSPACE}/ucm-src" \
+          OUT_DIR="${GITHUB_WORKSPACE}/out" \
+          BASE_IMAGE="" IMAGE_DIGEST="host" \
+          bash builder/scripts/build_in_image.sh 2>&1 | tee out/build.log
 
-  # 创建 Release 并上传 wheel
-  create-release:
-    needs: [parse-config, build-simu, verify-simu, build-cuda, verify-cuda, build-ascend, verify-ascend]
+      - name: Verify wheel in fresh container
+        if: matrix.base_image != ''
+        env:
+          BASE_IMAGE: ${{ matrix.base_image }}
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          DIST_NAME: ${{ matrix.dist_name }}
+          PYTHON_VERSION: ${{ matrix.python_version }}
+        run: |
+          set -euo pipefail
+          docker run --rm --platform "linux/${ARCH}" \
+            --entrypoint /bin/bash \
+            -v "${GITHUB_WORKSPACE}/out:/wheels:ro" \
+            -v "${GITHUB_WORKSPACE}/builder:/builder:ro" \
+            -e PLATFORM -e ARCH -e DIST_NAME -e PYTHON_VERSION \
+            "${BASE_IMAGE}" /builder/scripts/verify_in_image.sh 2>&1 \
+            | tee out/verify.log
+
+      - name: Verify wheel on host (simu)
+        if: matrix.base_image == ''
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          DIST_NAME: ${{ matrix.dist_name }}
+        run: |
+          set -euo pipefail
+          python3 -m venv out/verify-venv
+          PYTHON_BIN="${GITHUB_WORKSPACE}/out/verify-venv/bin/python" \
+          WHEEL_DIR="${GITHUB_WORKSPACE}/out" \
+          bash builder/scripts/verify_in_image.sh 2>&1 | tee out/verify.log
+
+      - name: Upload wheels
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.label }}
+          path: out/*.whl
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload metadata and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-${{ matrix.label }}
+          path: |
+            out/build-info.json
+            out/build.log
+            out/verify.log
+            out/native-libs.txt
+            out/wheel-contents.txt
+            out/image-info.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  release:
+    needs: [parse-config, build]
     runs-on: ubuntu-latest
-    if: always() && needs.parse-config.outputs.upload_to_release == 'true' &&
-        (needs.build-simu.result == 'success' || needs.build-cuda.result == 'success' || needs.build-ascend.result == 'success')
-
+    if: |
+      always() &&
+      needs.parse-config.outputs.has_targets == 'true' &&
+      needs.build.result == 'success' &&
+      fromJSON(needs.parse-config.outputs.config).upload_to_release
+    permissions:
+      contents: write
+      actions: read
     outputs:
-      release_tag: ${{ steps.tag.outputs.release_tag }}
-      release_url: ${{ steps.tag.outputs.release_url }}
+      release_tag: ${{ steps.tag.outputs.tag }}
+      release_url: ${{ steps.tag.outputs.url }}
 
     steps:
-      - name: Checkout build_ucm repo
+      - name: Checkout build scripts
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Download all wheel artifacts
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install packaging
+        run: python -m pip install --disable-pip-version-check packaging==24.2
+
+      - name: Download wheels
         uses: actions/download-artifact@v4
         with:
-          pattern: wheel-*-py${{ needs.parse-config.outputs.python_version }}
+          pattern: wheel-*
           path: wheels
           merge-multiple: true
 
-      - name: List all wheels
-        run: ls -la wheels/
+      - name: Download build metadata
+        uses: actions/download-artifact@v4
+        with:
+          pattern: meta-*
+          path: meta
 
-      - name: Generate release tag
+      - name: Prepare release notes
+        env:
+          PLATFORM: ${{ needs.parse-config.outputs.platform }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python scripts/make_release_notes.py \
+            --meta-dir meta \
+            --wheel-dir wheels \
+            --output release-notes.md \
+            --tag-output release-tag.txt \
+            --platform "${PLATFORM}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --run-url "${RUN_URL}"
+          mkdir -p attach
+          for info in meta/*/build-info.json; do
+            name="$(basename "$(dirname "$info")")"
+            cp "$info" "attach/${name#meta-}.json"
+          done
+          ls -la wheels attach
+
+      - name: Read release tag
         id: tag
         run: |
-          UCM_REF="${{ needs.parse-config.outputs.ucm_ref }}"
-          PY_VER="${{ needs.parse-config.outputs.python_version }}"
-          PLATFORM="${{ needs.parse-config.outputs.platform }}"
-          TIMESTAMP=$(date +%Y%m%d-%H%M%S)
-          CLEAN_REF=$(echo "$UCM_REF" | sed 's/[^a-zA-Z0-9._-]/-/g')
-          RELEASE_TAG="ucm-${CLEAN_REF}-${PLATFORM}-py${PY_VER}-${TIMESTAMP}"
-          echo "release_tag=$RELEASE_TAG" >> $GITHUB_OUTPUT
-          echo "release_url=https://github.com/${{ github.repository }}/releases/tag/${RELEASE_TAG}" >> $GITHUB_OUTPUT
+          set -euo pipefail
+          tag="$(cat release-tag.txt)"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "url=https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}" >> "$GITHUB_OUTPUT"
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.tag.outputs.release_tag }}
-          name: UCM Wheels - ${{ needs.parse-config.outputs.ucm_ref }} (${{ needs.parse-config.outputs.platform }} / Python ${{ needs.parse-config.outputs.python_version }})
-          body: |
-            ## UCM Wheel Build
-
-            **UCM Repository:** https://github.com/ModelEngine-Group/unified-cache-management
-
-            **UCM Ref:** ${{ needs.parse-config.outputs.ucm_ref }}
-
-            **Platform:** ${{ needs.parse-config.outputs.platform }}
-
-            **Python Version:** ${{ needs.parse-config.outputs.python_version }}
-
-            **Triggered by:** ${{ github.event_name }}
-
-            ### Platform Notes
-            - **simu**: Simulation mode, no GPU/NPU kernels (for testing)
-            - **cuda**: CUDA kernels included (requires NVIDIA GPU runtime)
-            - **ascend**: Ascend NPU kernels (requires Huawei CANN runtime)
-
-            ### Installation
-
-            ```bash
-            pip install uc_manager-*-cp${{ needs.parse-config.outputs.python_version }}*.whl
-            ```
-
-            All wheels have passed basic import verification.
-          files: wheels/*.whl
-          fail_on_unmatched_files: false
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: UCM Wheels - ${{ needs.parse-config.outputs.platform }} (${{ needs.parse-config.outputs.ucm_ref }})
+          body_path: release-notes.md
+          files: |
+            wheels/*.whl
+            attach/*.json
+          fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # 评论 Issue 报告构建结果
-  report-result:
-    needs: [parse-config, build-simu, verify-simu, build-cuda, verify-cuda, build-ascend, verify-ascend, create-release]
+  report:
+    needs: [parse-config, build, release]
     runs-on: ubuntu-latest
-    if: always() && needs.parse-config.outputs.issue_number != '0' &&
-        (needs.build-simu.result == 'success' || needs.build-cuda.result == 'success' || needs.build-ascend.result == 'success')
+    if: |
+      always() &&
+      github.event_name == 'issues' &&
+      needs.parse-config.outputs.issue_number != '' &&
+      needs.parse-config.outputs.issue_number != '0'
+    permissions:
+      contents: read
+      issues: write
+      actions: read
 
     steps:
-      - name: Comment on Issue
+      - name: Download build metadata
+        uses: actions/download-artifact@v4
+        with:
+          pattern: meta-*
+          path: meta
+        continue-on-error: true
+
+      - name: Comment and close Issue
         uses: actions/github-script@v7
         env:
-          BUILD_SIMU_RESULT: ${{ needs.build-simu.result }}
-          BUILD_CUDA_RESULT: ${{ needs.build-cuda.result }}
-          BUILD_ASCEND_RESULT: ${{ needs.build-ascend.result }}
+          ISSUE_NUMBER: ${{ needs.parse-config.outputs.issue_number }}
+          CONFIG_JSON: ${{ needs.parse-config.outputs.config }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+          RELEASE_TAG: ${{ needs.release.outputs.release_tag }}
+          RELEASE_URL: ${{ needs.release.outputs.release_url }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
         with:
           script: |
-            const issueNumber = parseInt('${{ needs.parse-config.outputs.issue_number }}');
-            const ucmRef = '${{ needs.parse-config.outputs.ucm_ref }}';
-            const pyVersion = '${{ needs.parse-config.outputs.python_version }}';
-            const platform = '${{ needs.parse-config.outputs.platform }}';
-            const releaseTag = '${{ needs.create-release.outputs.release_tag }}';
-            const releaseUrl = '${{ needs.create-release.outputs.release_url }}';
-            const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-
-            // 从环境变量获取构建结果
-            const buildSimuResult = process.env.BUILD_SIMU_RESULT;
-            const buildCudaResult = process.env.BUILD_CUDA_RESULT;
-            const buildAscendResult = process.env.BUILD_ASCEND_RESULT;
-
-            let body = `## ✅ UCM Wheel Build Completed\n\n`;
-            body += `| Parameter | Value |\n`;
-            body += `|-----------|-------|\n`;
-            body += `| UCM Ref | ${ucmRef} |\n`;
-            body += `| Python Version | ${pyVersion} |\n`;
-            body += `| Platform | ${platform} |\n\n`;
-
-            // 添加平台特定的构建结果
-            if (platform === 'simu') {
-              body += `| x86_64 (simu) | ${buildSimuResult === 'success' ? '✅' : '❌'} |\n`;
-              body += `| ARM64 (simu) | ${buildSimuResult === 'success' ? '✅' : '❌'} |\n`;
-            } else if (platform === 'cuda') {
-              body += `| x86_64 (CUDA) | ${buildCudaResult === 'success' ? '✅' : '❌'} |\n`;
-            } else if (platform === 'ascend') {
-              body += `| ARM64 (Ascend) | ${buildAscendResult === 'success' ? '✅' : '❌'} |\n`;
-            }
-            body += `\n`;
-
-            if (releaseTag && releaseUrl) {
-              body += `### 📦 Download Wheels\n\n`;
-              body += `**Release:** [${releaseTag}](${releaseUrl})\n\n`;
-            } else {
-              body += `### 📦 Download Wheels\n\n`;
-              body += `**Artifacts:** [Download from Workflow Run](${runUrl})\n\n`;
-              body += `Wheels are stored in Artifacts (保留30天)\n`;
+            const fs = require('fs');
+            const path = require('path');
+            const clean = (value) =>
+              String(value ?? '').replace(/`/g, "'").replace(/\r/g, '').slice(0, 300);
+            const issueNumber = parseInt(process.env.ISSUE_NUMBER, 10);
+            let config = {};
+            try {
+              config = JSON.parse(process.env.CONFIG_JSON || '{}');
+            } catch (error) {
+              config = {};
             }
 
-            // 平台注意事项
-            body += `\n### ℹ️ Platform Notes\n\n`;
-            if (platform === 'simu') {
-              body += `- **simu mode**: Pure CPU, no GPU/NPU kernels\n`;
-              body += `- Suitable for testing and development\n`;
-            } else if (platform === 'cuda') {
-              body += `- **cuda mode**: CUDA kernels included\n`;
-              body += `- Requires NVIDIA GPU with CUDA 12.x runtime\n`;
-            } else if (platform === 'ascend') {
-              body += `- **ascend mode**: Ascend NPU kernels\n`;
-              body += `- Requires Huawei CANN toolkit and NPU hardware\n`;
+            const releaseRequired = config.upload_to_release === true;
+            const releaseOk = process.env.RELEASE_RESULT === 'success';
+            const success =
+              process.env.BUILD_RESULT === 'success' &&
+              (!releaseRequired || releaseOk);
+
+            const metaRoot = 'meta';
+            const infos = [];
+            if (fs.existsSync(metaRoot)) {
+              for (const dir of fs.readdirSync(metaRoot)) {
+                const infoPath = path.join(metaRoot, dir, 'build-info.json');
+                if (fs.existsSync(infoPath)) {
+                  try {
+                    infos.push(JSON.parse(fs.readFileSync(infoPath, 'utf8')));
+                  } catch (error) {
+                    // Ignore malformed metadata; the workflow logs remain the
+                    // source of truth on failure.
+                  }
+                }
+              }
+            }
+            infos.sort((a, b) =>
+              `${a.platform}/${a.arch}`.localeCompare(`${b.platform}/${b.arch}`));
+
+            const icon = success ? '✅' : '❌';
+            let body = `## ${icon} UCM Wheel Build ${success ? 'Completed' : 'Failed'}\n\n`;
+            body += `| Parameter | Value |\n|---|---|\n`;
+            body += `| Platform | \`${clean(config.platform) || 'unknown'}\` |\n`;
+            body += `| Base image | \`${clean(config.base_image) || '(host simu)'}\` |\n`;
+            body += `| UCM repo | \`${clean(config.ucm_repo) || 'unknown'}\` |\n`;
+            body += `| UCM ref | \`${clean(config.ucm_ref) || 'unknown'}\` |\n`;
+            body += `| Python | \`${clean(config.python_version) || 'auto'}\` |\n\n`;
+
+            if (infos.length > 0) {
+              body += `### Targets\n\n`;
+              body += `| Target | Python | Image digest | Wheel |\n|---|---|---|---|\n`;
+              for (const info of infos) {
+                const digest = clean(info.image_digest || '-').slice(0, 24);
+                body += `| \`${clean(info.platform)}/${clean(info.arch)}\` | \`${clean(info.python_full_version)}\` | `;
+                body += `\`${digest}\` | \`${clean(info.wheel)}\` |\n`;
+              }
+              body += `\n`;
             }
 
-            body += `\n### 🔗 Links\n\n`;
-            body += `- [Workflow Run](${runUrl})\n`;
-            body += `- [UCM Repository](https://github.com/ModelEngine-Group/unified-cache-management)\n`;
+            if (success && process.env.RELEASE_URL) {
+              body += `### 📦 Release\n\n`;
+              body += `[${process.env.RELEASE_TAG}](${process.env.RELEASE_URL})\n\n`;
+            } else if (success) {
+              body += `### 📦 Artifacts\n\n`;
+              body += `[Download from the workflow run](${process.env.RUN_URL}) (retention: 30 days)\n\n`;
+            }
+
+            if (!success) {
+              body += `### Failure details\n\n`;
+              if (releaseRequired && !releaseOk) {
+                body += `Release job result: \`${process.env.RELEASE_RESULT}\` (见 workflow run)。\n\n`;
+              }
+              let foundLog = false;
+              if (fs.existsSync(metaRoot)) {
+                for (const dir of fs.readdirSync(metaRoot)) {
+                  const logPath = path.join(metaRoot, dir, 'build.log');
+                  if (!fs.existsSync(logPath)) {
+                    continue;
+                  }
+                  foundLog = true;
+                  const lines = fs.readFileSync(logPath, 'utf8').split(/\r?\n/);
+                  const tail = lines.slice(-80).join('\n');
+                  body += `<details><summary>${dir}/build.log (tail)</summary>\n\n`;
+                  body += '```text\n' + tail + '\n```\n\n</details>\n\n';
+                }
+              }
+              if (!foundLog) {
+                body += `构建日志请见 [workflow run](${process.env.RUN_URL})。\n\n`;
+              }
+              body += `Issue 保持打开；修正配置后编辑本 Issue 即可重试。\n\n`;
+            }
+
+            body += `### 🔗 Links\n\n`;
+            body += `- [Workflow run](${process.env.RUN_URL})\n`;
+            body += `- [UCM repository](https://github.com/ModelEngine-Group/unified-cache-management)\n`;
 
             await github.rest.issues.createComment({
               owner: context.repo.owner,
@@ -583,14 +569,11 @@ jobs:
               body: body
             });
 
-      - name: Close Issue
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const issueNumber = parseInt('${{ needs.parse-config.outputs.issue_number }}');
-            await github.rest.issues.update({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issueNumber,
-              state: 'closed'
-            });
+            if (success) {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issueNumber,
+                state: 'closed'
+              });
+            }

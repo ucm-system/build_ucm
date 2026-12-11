@@ -1,5 +1,12 @@
 # Build artifacts
 artifacts/
+ucm-src/
+out/
+meta/
+attach/
+parse-error.txt
+release-notes.md
+release-tag.txt
 
 # Python
 __pycache__/
