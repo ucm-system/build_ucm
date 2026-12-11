@@ -9,9 +9,9 @@
 
 ## 界面预览
 
-### Issue 触发 → 自动构建、验证、评论并关闭
+### Issue 表单提交 → 自动构建、验证、评论并关闭
 
-![Issue build result](docs/images/issue-build.png)
+![Issue form result](docs/images/issue-form.png)
 
 ### Actions 运行概览（Issue 触发 / simu）
 
@@ -34,7 +34,7 @@
 | [ascend / arm64](https://github.com/ucm-system/build_ucm/actions/runs/48702260147) | vllm-ascend `v0.34.0rc1`，CANN 9.3.0，Python 3.12.13 | ✅ 12 个 native `.so`，verify import 通过 | [![wheel-NPU-aarch64](https://img.shields.io/badge/wheel-NPU-aarch64-2ea44f?logo=python&logoColor=white)](https://github.com/ucm-system/build_ucm/releases/download/dev-vllm-ascend-v0.34.0rc1-develop/uc_manager-0.11.0-cp312-cp312-linux_aarch64.whl) |
 | [simu / amd64](https://github.com/ucm-system/build_ucm/actions/runs/48702183691) | GitHub Runner，Python 3.12.16 | ✅ verify import 通过 | [![wheel-x86_64](https://img.shields.io/badge/wheel-x86__64-0969da?logo=python&logoColor=white)](https://github.com/ucm-system/build_ucm/releases/download/dev-simu-develop/uc_manager-0.11.0-cp312-cp312-linux_x86_64.whl) |
 | [simu / arm64](https://github.com/ucm-system/build_ucm/actions/runs/48702183691) | GitHub ARM Runner，Python 3.12.16 | ✅ verify import 通过 | [![wheel-aarch64](https://img.shields.io/badge/wheel-aarch64-0969da?logo=python&logoColor=white)](https://github.com/ucm-system/build_ucm/releases/download/dev-simu-develop/uc_manager-0.11.0-cp312-cp312-linux_aarch64.whl) |
-| [Issue 触发 / simu](https://github.com/ucm-system/build_ucm/actions/runs/48705342316) | Issue 模板 + 自动评论/关闭 | ✅ 端到端流程 | [Issue #10](https://github.com/ucm-system/build_ucm/issues/10) |
+| [Issue 表单触发 / simu](https://github.com/ucm-system/build_ucm/actions/runs/48708079773) | 表单字段 + 自动评论/关闭 | ✅ 端到端流程 | [Issue #11](https://github.com/ucm-system/build_ucm/issues/11) |
 
 **Dev Releases**
 
@@ -72,7 +72,21 @@ pip install https://github.com/ucm-system/build_ucm/releases/download/dev-simu-d
 
 创建 Issue 时选择 **UCM Wheel Build Request** 表单，按字段填写即可，不需要手写 YAML。**任何人都可以提交**；只有指定非默认 `ucm_repo`（尤其是私有仓库）仍限维护者，以保护 `UCM_REPO_TOKEN`。
 
+| 表单字段 | 说明 | 默认 |
+|----------|------|------|
+| Base image | 目标运行时镜像；`ascend` / `cuda` 必填，`simu` 可留空 | 空 |
+| Platform | `simu` / `cuda` / `ascend` / `ascend-a3` / `ascend-a5` | `simu` |
+| Architecture | `auto` / `amd64` / `arm64` | `auto` |
+| UCM repository | `owner/name`；非默认仓库仅维护者 | 官方仓库 |
+| UCM ref | branch / tag / commit SHA | `develop` |
+| Python version | `auto` 或必须与镜像一致的 `X.Y` | `auto` |
+| Upload to Release | `true` 创建 dev pre-release | `false` |
+| Distribution name | wheel 分发包名 | `uc-manager` |
+| Notes | 可选说明 | 空 |
+
 > ⚠️ 公开构建会消耗 CI 资源；`base_image` 和源码由提交者指定。如需收紧，可恢复 `author_association` 限制或加 label 审批。
+
+表单定义见 [build_request.yml](https://github.com/ucm-system/build_ucm/blob/main/.github/ISSUE_TEMPLATE/build_request.yml)。
 
 ### 手动触发
 

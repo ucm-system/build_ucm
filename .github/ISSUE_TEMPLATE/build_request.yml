@@ -1,6 +1,7 @@
 name: UCM Wheel Build Request
 description: 提交一个 UCM wheel 构建（dev 预发布）
 title: "[Build] UCM wheels for "
+labels: ["build"]
 body:
   - type: markdown
     attributes:
@@ -33,7 +34,7 @@ body:
         - ascend
         - ascend-a3
         - ascend-a5
-      default: 2
+      default: 0
     validations:
       required: true
 
