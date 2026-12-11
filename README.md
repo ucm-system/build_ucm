@@ -1,8 +1,36 @@
 # UCM Wheel Builder
 
+[![Build UCM Wheels](https://github.com/ucm-system/build_ucm/actions/workflows/build_ucm_wheels.yml/badge.svg)](https://github.com/ucm-system/build_ucm/actions/workflows/build_ucm_wheels.yml)
+[![UCM](https://img.shields.io/badge/UCM-unified--cache--management-blue)](https://github.com/ModelEngine-Group/unified-cache-management)
+
 在**目标运行时镜像**里构建 [unified-cache-management](https://github.com/ModelEngine-Group/unified-cache-management) 的 Python wheel，并在同一个镜像的全新容器里安装验证。
 
 > 设计来源：UCM 官方流水线用 `Dockerfile.builder-mirror`（`FROM ${BASE_IMAGE}`）把 CANN/CUDA builder 镜像固定下来，再在 `Dockerfile.wheel` 里编译。本工作流沿用同一模式，默认允许直接使用**目标运行时镜像**（如 vllm-ascend）作为 builder；它同时包含 CANN、Python 和编译工具。若运行时镜像缺少工具链，也可以换成官方 manylinux builder 镜像。
+
+## 界面预览
+
+### Issue 触发 → 自动构建、验证、评论并关闭
+
+![Issue build result](docs/images/issue-build.png)
+
+### Actions 运行概览（Issue 触发 / simu）
+
+![Workflow run](docs/images/workflow-run.png)
+
+### Ascend：直接在 vllm-ascend 运行时镜像内编译
+
+![Ascend run](docs/images/ascend-run.png)
+
+## 已验证
+
+以下为 2026-12-11 的实际运行记录：
+
+| 目标 | 运行时 / Python | 结果 | 产物 |
+|------|----------------|------|------|
+| [ascend / arm64](https://github.com/ucm-system/build_ucm/actions/runs/48702260147) | vllm-ascend `v0.34.0rc1`，CANN 9.3.0，Python 3.12.13 | ✅ 12 个 native `.so`，verify import 通过 | `uc_manager-0.11.0-cp312-cp312-linux_aarch64.whl` |
+| [simu / amd64](https://github.com/ucm-system/build_ucm/actions/runs/48702183691) | GitHub Runner，Python 3.12.16 | ✅ verify import 通过 | `uc_manager-0.11.0-cp312-cp312-linux_x86_64.whl` |
+| [simu / arm64](https://github.com/ucm-system/build_ucm/actions/runs/48702183691) | GitHub ARM Runner，Python 3.12.16 | ✅ verify import 通过 | `uc_manager-0.11.0-cp312-cp312-linux_aarch64.whl` |
+| [Issue 触发 / simu](https://github.com/ucm-system/build_ucm/actions/runs/48705342316) | Issue 模板 + 自动评论/关闭 | ✅ 端到端流程 | 见 Issue 评论 |
 
 ## 核心行为
 
@@ -35,7 +63,7 @@ build_config:
   ucm_ref: develop          # branch / tag / commit SHA
   python_version: auto      # auto, 或必须与镜像一致的 X.Y
   upload_to_release: false  # true = 创建 Release
-  sparse: false             # 仅 ascend 生效
+  sparse: false             # 仅支持 false；true 会明确报错
   dist_name: uc-manager     # wheel 分发包名
 ```
 
@@ -181,5 +209,6 @@ vllm-ascend 镜像约 8.4 GB。workflow 会先清理 Runner 磁盘，只拉取�
 ## 相关链接
 
 - [UCM 仓库](https://github.com/ModelEngine-Group/unified-cache-management)
-- [构建历史](https://github.com/Potterluo/build_ucm/actions)
-- [Releases](https://github.com/Potterluo/build_ucm/releases)
+- [构建历史](https://github.com/ucm-system/build_ucm/actions)
+- [Releases](https://github.com/ucm-system/build_ucm/releases)
+- [Issue 模板](https://github.com/ucm-system/build_ucm/issues/new?template=build_request.md)
