@@ -213,6 +213,8 @@ jobs:
 
 ### Issue 模板
 
+> 本仓库已改用 **Issue Forms**（`.github/ISSUE_TEMPLATE/build_request.yml`），字段式填写、下拉选择平台/架构；下面是传统的 Markdown 模板方案，供其它项目参考。
+
 创建 `.github/ISSUE_TEMPLATE/build_request.md`：
 
 ```markdown
@@ -725,7 +727,7 @@ build_config:
 - 添加 secret `UCM_REPO_TOKEN`（fine-grained PAT，目标仓库 `Contents: Read`）。
 - 用 `actions/checkout` 的 `repository` + `ref` + `token`；`persist-credentials: false`。
 - Token 只用于 host 上的 checkout，不要通过 `docker run -e` 传入容器；容器只挂载源码。
-- Issue 触发必须限制为 `OWNER/MEMBER/COLLABORATOR`，否则任何人都能让 Runner 执行任意镜像/仓库代码。
+- Issue 触发默认允许任何人；如果担心滥用，恢复 `author_association` 限制或增加 label 审批。非默认 `ucm_repo`（尤其私有仓库）建议只允许维护者，以保护 PAT。
 
 ### 镜像体积与磁盘
 

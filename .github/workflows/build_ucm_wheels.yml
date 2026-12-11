@@ -79,9 +79,10 @@ jobs:
     if: |
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'issues' &&
-       contains(github.event.issue.body || '', 'build_config:') &&
-       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
-                github.event.issue.author_association))
+       (contains(github.event.issue.body || '', 'build_config:') ||
+        (contains(github.event.issue.body || '', '### Platform') &&
+         contains(github.event.issue.body || '', '### Base image') &&
+         contains(github.event.issue.body || '', '### UCM ref'))))
     outputs:
       config: ${{ steps.parse.outputs.config }}
       targets: ${{ steps.parse.outputs.targets }}

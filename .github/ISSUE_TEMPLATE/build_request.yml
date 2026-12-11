@@ -1,0 +1,108 @@
+name: UCM Wheel Build Request
+description: 提交一个 UCM wheel 构建（dev 预发布）
+title: "[Build] UCM wheels for "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 填写说明
+
+        - 任何人都可以提交构建请求（默认 UCM 仓库对所有人开放）。
+        - `ascend` / `cuda` 必须填写 **Base image**；`simu` 可以留空（在 GitHub Runner 上构建）。
+        - 构建产物是 dev 预发布（pre-release）；只有 **Upload to Release** 选 `true` 才会创建 Release。
+        - 私有仓库 / 非默认 **UCM repository** 仅限维护者，避免 `UCM_REPO_TOKEN` 被滥用。
+        - 大型镜像（如 vllm-ascend）首次构建可能需要 30–60 分钟。
+
+  - type: input
+    id: base_image
+    attributes:
+      label: Base image
+      description: 目标运行时镜像；ascend/cuda 必填，simu 可留空
+      placeholder: quay.io/ascend/vllm-ascend:v0.34.0rc1
+    validations:
+      required: false
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      description: 目标平台
+      options:
+        - simu
+        - cuda
+        - ascend
+        - ascend-a3
+        - ascend-a5
+      default: 2
+    validations:
+      required: true
+
+  - type: dropdown
+    id: arch
+    attributes:
+      label: Architecture
+      description: auto = ascend 默认 arm64，cuda 默认 amd64
+      options:
+        - auto
+        - amd64
+        - arm64
+      default: 0
+    validations:
+      required: true
+
+  - type: input
+    id: ucm_repo
+    attributes:
+      label: UCM repository
+      description: owner/name；非默认仓库仅限维护者
+      value: ModelEngine-Group/unified-cache-management
+    validations:
+      required: true
+
+  - type: input
+    id: ucm_ref
+    attributes:
+      label: UCM ref
+      description: branch / tag / commit SHA
+      value: develop
+    validations:
+      required: true
+
+  - type: input
+    id: python_version
+    attributes:
+      label: Python version
+      description: auto 或 X.Y；必须与 base image 的 Python 一致
+      value: auto
+    validations:
+      required: false
+
+  - type: dropdown
+    id: upload_to_release
+    attributes:
+      label: Upload to Release
+      description: true 会创建 dev pre-release（tag 格式 dev-镜像简写-分支简写）
+      options:
+        - "false"
+        - "true"
+      default: 0
+    validations:
+      required: true
+
+  - type: input
+    id: dist_name
+    attributes:
+      label: Distribution name
+      description: wheel 分发包名，默认 uc-manager
+      value: uc-manager
+    validations:
+      required: false
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: 可选，补充说明（不参与构建参数解析）
+      placeholder: 例如：需要验证的 NPU 型号、安装方式等
+    validations:
+      required: false

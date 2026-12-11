@@ -31,6 +31,36 @@ build_config:
 Private branch: `feature/ucm-fix`.
 """
 
+FORM_LABELS = {
+    "base_image": "Base image",
+    "platform": "Platform",
+    "arch": "Architecture",
+    "ucm_repo": "UCM repository",
+    "ucm_ref": "UCM ref",
+    "python_version": "Python version",
+    "upload_to_release": "Upload to Release",
+    "dist_name": "Distribution name",
+}
+
+
+def form_body(**values: str) -> str:
+    lines: list[str] = []
+    for key, label in FORM_LABELS.items():
+        lines += [f"### {label}", "", values.get(key, "_No response_"), ""]
+    return "\n".join(lines)
+
+
+FORM_ASCEND_BODY = form_body(
+    base_image="quay.io/ascend/vllm-ascend:v0.34.0rc1",
+    platform="ascend",
+    arch="auto",
+    ucm_repo="ModelEngine-Group/unified-cache-management",
+    ucm_ref="develop",
+    python_version="auto",
+    upload_to_release="false",
+    dist_name="uc-manager",
+)
+
 
 class ExtractBuildConfigTest(unittest.TestCase):
     def test_extracts_fenced_yaml_with_comments(self) -> None:
@@ -43,6 +73,27 @@ class ExtractBuildConfigTest(unittest.TestCase):
         body = "```yaml\nbuild_config:\n  platform: simu\n  python_version: 3.10\n```\n"
         raw = parse_config.extract_build_config(body)
         self.assertEqual(raw["python_version"], "3.10")
+
+    def test_extracts_issue_form(self) -> None:
+        raw = parse_config.extract_build_config(FORM_ASCEND_BODY)
+        self.assertEqual(raw["platform"], "ascend")
+        self.assertEqual(raw["base_image"], "quay.io/ascend/vllm-ascend:v0.34.0rc1")
+        self.assertEqual(raw["upload_to_release"], "false")
+        config = parse_config.normalize_config(raw, "CONTRIBUTOR")
+        self.assertEqual(config["targets"][0]["arch"], "arm64")
+
+    def test_form_allows_empty_base_image_for_simu(self) -> None:
+        body = form_body(platform="simu", arch="auto", ucm_ref="develop")
+        raw = parse_config.extract_build_config(body)
+        self.assertEqual(raw.get("base_image", ""), "")
+        config = parse_config.normalize_config(raw, "CONTRIBUTOR")
+        self.assertEqual(
+            [target["arch"] for target in config["targets"]], ["amd64", "arm64"]
+        )
+
+    def test_form_without_platform_raises(self) -> None:
+        with self.assertRaises(parse_config.ConfigError):
+            parse_config.extract_build_config("### Base image\n\npython:3.12\n")
 
     def test_extracts_block_without_language_tag(self) -> None:
         body = "```\nbuild_config:\n  platform: simu\n```\n"
@@ -191,9 +242,15 @@ class NormalizeConfigTest(unittest.TestCase):
         with self.assertRaises(parse_config.ConfigError):
             parse_config.normalize_config({"platform": "simu", "sparse": "true"})
 
-    def test_non_maintainer_is_rejected(self) -> None:
+    def test_non_maintainer_can_trigger_default_repo(self) -> None:
+        config = parse_config.normalize_config({"platform": "simu"}, "CONTRIBUTOR")
+        self.assertEqual(config["ucm_repo"], parse_config.DEFAULT_REPO)
+
+    def test_non_maintainer_cannot_override_repo(self) -> None:
         with self.assertRaises(parse_config.ConfigError):
-            parse_config.normalize_config({"platform": "simu"}, "CONTRIBUTOR")
+            parse_config.normalize_config(
+                {"platform": "simu", "ucm_repo": "acme/private"}, "CONTRIBUTOR"
+            )
 
 
 class LoadRequestTest(unittest.TestCase):
@@ -242,6 +299,33 @@ class LoadRequestTest(unittest.TestCase):
         self.assertEqual(event_name, "issues")
         self.assertEqual(issue_number, 42)
         self.assertEqual(config["targets"][0]["base_image"], "quay.io/ascend/vllm-ascend:v0.34.0rc1")
+
+    def test_issue_form_event_from_contributor(self) -> None:
+        event = {
+            "issue": {
+                "number": 43,
+                "body": FORM_ASCEND_BODY,
+                "author_association": "CONTRIBUTOR",
+            }
+        }
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8"
+        ) as handle:
+            json.dump(event, handle)
+            event_path = handle.name
+        try:
+            environ = {
+                "GITHUB_EVENT_NAME": "issues",
+                "GITHUB_EVENT_PATH": event_path,
+            }
+            with mock.patch.dict(os.environ, environ, clear=True):
+                config, issue_number, event_name = parse_config.load_request()
+        finally:
+            os.unlink(event_path)
+        self.assertEqual(event_name, "issues")
+        self.assertEqual(issue_number, 43)
+        self.assertEqual(config["platform"], "ascend")
+        self.assertEqual(config["targets"][0]["arch"], "arm64")
 
 
 if __name__ == "__main__":

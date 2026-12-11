@@ -63,14 +63,16 @@ pip install https://github.com/ucm-system/build_ucm/releases/download/dev-simu-d
 - ✅ **Python 由镜像决定**：自动探测镜像解释器；`python_version` 只做校验，wheel 的 `cpXX` 与镜像一致。
 - ✅ **原生 `.so` 检查**：非 simu 产物必须包含 native 扩展，否则拒绝发布。
 - ✅ **私有仓库/分支**：`ucm_repo` + `UCM_REPO_TOKEN`，支持 branch/tag/commit SHA。
-- ✅ **Issue 触发**：维护者创建或编辑 Issue 即可构建；失败也会评论并保留日志。
+- ✅ **Issue 触发**：任何人都可以创建/编辑 Issue 触发构建（非默认 `ucm_repo` 仅限维护者）；失败也会评论并保留日志。
 - ✅ **Dev Release 归档**：可选创建 pre-release Release，记录镜像 digest、UCM commit、CANN/Python/SoC，并提供 wheel 直接下载链接。
 
 ## 触发方式
 
 ### Issue 触发（推荐）
 
-创建 Issue 时选择 **UCM Wheel Build Request** 模板，填写第一个 `build_config` 代码块。只有 `OWNER/MEMBER/COLLABORATOR` 的 Issue 会触发构建。
+创建 Issue 时选择 **UCM Wheel Build Request** 表单，按字段填写即可，不需要手写 YAML。**任何人都可以提交**；只有指定非默认 `ucm_repo`（尤其是私有仓库）仍限维护者，以保护 `UCM_REPO_TOKEN`。
+
+> ⚠️ 公开构建会消耗 CI 资源；`base_image` 和源码由提交者指定。如需收紧，可恢复 `author_association` 限制或加 label 审批。
 
 ### 手动触发
 
@@ -235,4 +237,4 @@ vllm-ascend 镜像约 8.4 GB。workflow 会先清理 Runner 磁盘，只拉取�
 - [UCM 仓库](https://github.com/ModelEngine-Group/unified-cache-management)
 - [构建历史](https://github.com/ucm-system/build_ucm/actions)
 - [Releases](https://github.com/ucm-system/build_ucm/releases)
-- [Issue 模板](https://github.com/ucm-system/build_ucm/issues/new?template=build_request.md)
+- [Issue 表单](https://github.com/ucm-system/build_ucm/issues/new?template=build_request.yml)

@@ -62,6 +62,18 @@ PYTHON_RE = re.compile(r"^\d+\.\d+$")
 DIST_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 FENCE_RE = re.compile(r"```[ \t]*([A-Za-z0-9_-]*)[ \t]*\r?\n(.*?)```", re.DOTALL)
 REF_FORBIDDEN = ("..", "//", "@{", "\\", "~", "^", ":", "?", "*", "[", " ")
+FORM_FIELD_LABELS = {
+    "base_image": "Base image",
+    "platform": "Platform",
+    "arch": "Architecture",
+    "ucm_repo": "UCM repository",
+    "ucm_ref": "UCM ref",
+    "python_version": "Python version",
+    "upload_to_release": "Upload to Release",
+    "dist_name": "Distribution name",
+}
+FORM_LABEL_TO_KEY = {label: key for key, label in FORM_FIELD_LABELS.items()}
+FORM_HEADING_RE = re.compile(r"^###\s+(?P<label>.+?)\s*$", re.MULTILINE)
 
 
 class ConfigError(ValueError):
@@ -118,8 +130,38 @@ def _validate_ref(ref: str) -> None:
             raise ConfigError(f"ucm_ref 含有非法片段 {token!r}: {ref!r}")
 
 
+def _form_value(value: str) -> str:
+    lines = [line.strip() for line in value.strip().splitlines() if line.strip()]
+    if not lines:
+        return ""
+    first = lines[0]
+    if first in ("_No response_", "No response"):
+        return ""
+    return first
+
+
+def extract_form_config(body: str) -> dict[str, Any] | None:
+    """Return a mapping built from an Issue Form body, if present."""
+    headings = list(FORM_HEADING_RE.finditer(body))
+    if not headings:
+        return None
+
+    fields: dict[str, str] = {}
+    for index, match in enumerate(headings):
+        label = match.group("label").strip()
+        key = FORM_LABEL_TO_KEY.get(label)
+        if key is None or key in fields:
+            continue
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(body)
+        fields[key] = _form_value(body[match.end() : end])
+
+    if "platform" not in fields or len(fields) < 2:
+        return None
+    return fields
+
+
 def extract_build_config(body: str) -> dict[str, Any]:
-    """Return the ``build_config`` mapping from the issue body."""
+    """Return the configuration from a YAML block or an Issue Form body."""
     candidates: list[dict[str, Any]] = []
     yaml_errors: list[str] = []
 
@@ -137,21 +179,22 @@ def extract_build_config(body: str) -> dict[str, Any]:
             candidates.append(document["build_config"])
 
     if candidates:
-        # The issue template intentionally includes examples after the real
-        # config block; always use the first valid block.
+        # Older issues may include multiple example blocks; use the first.
         return candidates[0]
+
+    form_config = extract_form_config(body)
+    if form_config is not None:
+        return form_config
+
     if yaml_errors:
         raise ConfigError("build_config YAML 解析失败:\n" + "\n".join(yaml_errors))
     raise ConfigError(
-        "未找到 build_config 配置。请使用 ```yaml 代码块并包含 build_config:"
+        "未找到构建配置。请使用 Issue 表单（UCM Wheel Build Request），"
+        "或在 Issue 中粘贴包含 build_config: 的 ```yaml 代码块。"
     )
 
 
 def normalize_config(raw: Any, author_association: str | None = None) -> dict[str, Any]:
-    if author_association is not None and author_association not in ALLOWED_ASSOCIATIONS:
-        raise ConfigError(
-            "只有仓库维护者（OWNER/MEMBER/COLLABORATOR）可以触发构建"
-        )
     if not isinstance(raw, dict):
         raise ConfigError("build_config 必须是一个 YAML 映射")
 
@@ -196,6 +239,15 @@ def normalize_config(raw: Any, author_association: str | None = None) -> dict[st
         )
     if any(part in ("", ".", "..") for part in ucm_repo.split("/")):
         raise ConfigError(f"ucm_repo 含有非法的路径片段: {ucm_repo!r}")
+    if (
+        ucm_repo != DEFAULT_REPO
+        and author_association is not None
+        and author_association not in ALLOWED_ASSOCIATIONS
+    ):
+        raise ConfigError(
+            "任何人都可以触发默认 UCM 仓库的构建；指定非默认 ucm_repo "
+            "（尤其是私有仓库）仅限维护者，以避免 UCM_REPO_TOKEN 被滥用。"
+        )
 
     ucm_ref = _as_str(raw.get("ucm_ref"), "ucm_ref") or DEFAULT_REF
     _validate_ref(ucm_ref)
