@@ -21,16 +21,40 @@
 
 ![Ascend run](docs/images/ascend-run.png)
 
-## 已验证
+### Dev Release（预发布）
 
-以下为 2026-12-11 的实际运行记录：
+![Dev release](docs/images/dev-release.png)
 
-| 目标 | 运行时 / Python | 结果 | 产物 |
-|------|----------------|------|------|
-| [ascend / arm64](https://github.com/ucm-system/build_ucm/actions/runs/48702260147) | vllm-ascend `v0.34.0rc1`，CANN 9.3.0，Python 3.12.13 | ✅ 12 个 native `.so`，verify import 通过 | `uc_manager-0.11.0-cp312-cp312-linux_aarch64.whl` |
-| [simu / amd64](https://github.com/ucm-system/build_ucm/actions/runs/48702183691) | GitHub Runner，Python 3.12.16 | ✅ verify import 通过 | `uc_manager-0.11.0-cp312-cp312-linux_x86_64.whl` |
-| [simu / arm64](https://github.com/ucm-system/build_ucm/actions/runs/48702183691) | GitHub ARM Runner，Python 3.12.16 | ✅ verify import 通过 | `uc_manager-0.11.0-cp312-cp312-linux_aarch64.whl` |
-| [Issue 触发 / simu](https://github.com/ucm-system/build_ucm/actions/runs/48705342316) | Issue 模板 + 自动评论/关闭 | ✅ 端到端流程 | 见 Issue 评论 |
+## 已验证与 Dev 下载
+
+以下为 2026-12-11 的实际运行记录。Release tag 格式为 `dev-<镜像简写>-<分支简写>`；这些是**预发布（pre-release）**，不是正式版。
+
+| 目标 | 运行时 / Python | 结果 | Dev 下载 |
+|------|----------------|------|----------|
+| [ascend / arm64](https://github.com/ucm-system/build_ucm/actions/runs/48702260147) | vllm-ascend `v0.34.0rc1`，CANN 9.3.0，Python 3.12.13 | ✅ 12 个 native `.so`，verify import 通过 | [![wheel-NPU-aarch64](https://img.shields.io/badge/wheel-NPU-aarch64-2ea44f?logo=python&logoColor=white)](https://github.com/ucm-system/build_ucm/releases/download/dev-vllm-ascend-v0.34.0rc1-develop/uc_manager-0.11.0-cp312-cp312-linux_aarch64.whl) |
+| [simu / amd64](https://github.com/ucm-system/build_ucm/actions/runs/48702183691) | GitHub Runner，Python 3.12.16 | ✅ verify import 通过 | [![wheel-x86_64](https://img.shields.io/badge/wheel-x86__64-0969da?logo=python&logoColor=white)](https://github.com/ucm-system/build_ucm/releases/download/dev-simu-develop/uc_manager-0.11.0-cp312-cp312-linux_x86_64.whl) |
+| [simu / arm64](https://github.com/ucm-system/build_ucm/actions/runs/48702183691) | GitHub ARM Runner，Python 3.12.16 | ✅ verify import 通过 | [![wheel-aarch64](https://img.shields.io/badge/wheel-aarch64-0969da?logo=python&logoColor=white)](https://github.com/ucm-system/build_ucm/releases/download/dev-simu-develop/uc_manager-0.11.0-cp312-cp312-linux_aarch64.whl) |
+| [Issue 触发 / simu](https://github.com/ucm-system/build_ucm/actions/runs/48705342316) | Issue 模板 + 自动评论/关闭 | ✅ 端到端流程 | [Issue #10](https://github.com/ucm-system/build_ucm/issues/10) |
+
+**Dev Releases**
+
+- [dev-vllm-ascend-v0.34.0rc1-develop](https://github.com/ucm-system/build_ucm/releases/tag/dev-vllm-ascend-v0.34.0rc1-develop)
+- [dev-simu-develop](https://github.com/ucm-system/build_ucm/releases/tag/dev-simu-develop)
+
+安装示例：
+
+```bash
+pip install https://github.com/ucm-system/build_ucm/releases/download/dev-vllm-ascend-v0.34.0rc1-develop/uc_manager-0.11.0-cp312-cp312-linux_aarch64.whl
+pip install https://github.com/ucm-system/build_ucm/releases/download/dev-simu-develop/uc_manager-0.11.0-cp312-cp312-linux_x86_64.whl
+```
+
+## 版本与 Tag
+
+- 开发构建 Release tag：`dev-<镜像简写>-<分支简写>`
+  - 例：`dev-vllm-ascend-v0.34.0rc1-develop`
+  - 例：`dev-simu-develop`（host simu 的镜像简写为 `simu`）
+- 所有 dev Release 都标记为 **pre-release**，不会占用 `latest`。
+- wheel 内部版本仍来自 UCM `version.ini`（当前 `0.11.0`），避免影响 UCM 运行时兼容性；用 Release tag / image digest 区分不同开发构建。
 
 ## 核心行为
 
@@ -40,7 +64,7 @@
 - ✅ **原生 `.so` 检查**：非 simu 产物必须包含 native 扩展，否则拒绝发布。
 - ✅ **私有仓库/分支**：`ucm_repo` + `UCM_REPO_TOKEN`，支持 branch/tag/commit SHA。
 - ✅ **Issue 触发**：维护者创建或编辑 Issue 即可构建；失败也会评论并保留日志。
-- ✅ **Release 归档**：可选创建 GitHub Release，记录镜像 digest、UCM commit、CANN/Python/SoC 等元数据。
+- ✅ **Dev Release 归档**：可选创建 pre-release Release，记录镜像 digest、UCM commit、CANN/Python/SoC，并提供 wheel 直接下载链接。
 
 ## 触发方式
 
