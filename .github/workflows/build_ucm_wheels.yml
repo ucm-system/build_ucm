@@ -427,8 +427,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
-          name: UCM Wheels - ${{ needs.parse-config.outputs.platform }} (${{ needs.parse-config.outputs.ucm_ref }})
+          name: UCM dev build — ${{ needs.parse-config.outputs.platform }} (${{ needs.parse-config.outputs.ucm_ref }})
           body_path: release-notes.md
+          prerelease: true
+          make_latest: false
           files: |
             wheels/*.whl
             attach/*.json

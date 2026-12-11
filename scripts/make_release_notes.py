@@ -13,7 +13,6 @@ distribution name, Python ABI or architecture does not match its build info.
 from __future__ import annotations
 
 import argparse
-import datetime
 import json
 import re
 import sys
@@ -73,37 +72,61 @@ def validate_wheels(wheel_dir: Path, infos: list[dict]) -> list[Path]:
     return wheels
 
 
-def build_tag(infos: list[dict], platform: str) -> str:
-    ref = str(infos[0].get("ucm_ref", "unknown")) if infos else "unknown"
-    clean_ref = re.sub(r"[^A-Za-z0-9._-]+", "-", ref).strip("-") or "unknown"
-    clean_ref = clean_ref[:40]
-    arches = "-".join(sorted({str(info.get("arch", "unknown")) for info in infos}))
-    pythons = "-".join(
-        sorted(
-            {
-                str(info.get("python_abi", "unknown")).removeprefix("cp")
-                for info in infos
-            }
-        )
+def _slug(value: str, limit: int) -> str:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-")
+    return slug[:limit] or "unknown"
+
+
+def short_image(base_image: str) -> str:
+    if not base_image or base_image == "host":
+        return "simu"
+    reference = base_image.split("@", 1)[0]
+    name = reference.rsplit("/", 1)[-1]
+    return _slug(name.replace(":", "-").lower(), 50)
+
+
+def short_ref(ref: str) -> str:
+    return _slug(ref, 40)
+
+
+def build_tag(infos: list[dict], _platform: str) -> str:
+    image = short_image(str(infos[0].get("base_image", ""))) if infos else "simu"
+    ref = short_ref(str(infos[0].get("ucm_ref", "unknown"))) if infos else "unknown"
+    # Development builds: dev-<image short>-<branch short>
+    return f"dev-{image}-{ref}"[:120]
+
+
+def wheel_badge(info: dict) -> str:
+    platform = str(info.get("platform", ""))
+    arch = str(info.get("arch", ""))
+    if arch == "amd64":
+        text, alt, color = "x86__64", "wheel-x86_64", "0969da"
+    elif platform.startswith("ascend"):
+        text, alt, color = "NPU-aarch64", "wheel-NPU-aarch64", "2ea44f"
+    else:
+        text, alt, color = "aarch64", "wheel-aarch64", "0969da"
+    return (
+        f"![{alt}](https://img.shields.io/badge/wheel-{text}-{color}"
+        "?logo=python&logoColor=white)"
     )
-    timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
-    return f"ucm-{clean_ref}-{platform}-{arches}-py{pythons}-{timestamp}"
 
 
-def render_body(infos: list[dict], wheels: list[Path], repo: str, run_url: str) -> str:
+def render_body(
+    infos: list[dict], wheels: list[Path], repo: str, run_url: str, tag: str
+) -> str:
     lines = [
-        "## UCM Wheel Build",
+        "## UCM dev build",
+        "",
+        "> 开发验证构建（非正式版）。Tag 格式：`dev-<镜像简写>-<分支简写>`。",
         "",
         "Wheel 在目标运行时镜像（base image）内编译，并在同一镜像的全新容器里完成安装验证。",
         "",
-        "| Target | Base image | Image digest | Python | CANN / SoC | Wheel |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| Target | Runtime | Python | Download |",
+        "| --- | --- | --- | --- |",
     ]
-    for info in sorted(infos, key=lambda item: (item.get("platform", ""), item.get("arch", ""))):
-        image = info.get("base_image") or "(host simu)"
-        digest = info.get("image_digest") or "-"
-        if len(digest) > 32:
-            digest = digest[:32] + "…"
+    for info in sorted(
+        infos, key=lambda item: (item.get("platform", ""), item.get("arch", ""))
+    ):
         runtime = (
             info.get("cann_version")
             or info.get("cuda_version")
@@ -112,16 +135,20 @@ def render_body(infos: list[dict], wheels: list[Path], repo: str, run_url: str) 
         )
         soc = info.get("soc_version") or ""
         runtime_text = f"{runtime} / {soc}".strip(" /")
+        wheel = str(info.get("wheel", ""))
+        url = f"https://github.com/{repo}/releases/download/{tag}/{wheel}"
         lines.append(
-            f"| `{info.get('platform')}/{info.get('arch')}` | `{image}` | "
-            f"`{digest}` | `{info.get('python_full_version')}` | "
-            f"`{runtime_text or '-'}` | `{info.get('wheel')}` |"
+            f"| `{info.get('platform')}/{info.get('arch')}` | "
+            f"`{runtime_text or '-'}` | `{info.get('python_full_version')}` | "
+            f"[{wheel_badge(info)}]({url}) |"
         )
 
     lines += ["", "### Build metadata", ""]
     for info in infos:
         lines += [
             f"- **{info.get('platform')}/{info.get('arch')}**",
+            f"  - Base image: `{info.get('base_image') or '(host simu)'}`",
+            f"  - Image digest: `{info.get('image_digest') or '-'}`",
             f"  - UCM: `{info.get('ucm_repo')}` @ `{info.get('ucm_ref')}` "
             f"({str(info.get('ucm_commit'))[:12]})",
             f"  - Wheel SHA256: `{info.get('wheel_sha256')}`",
@@ -130,12 +157,16 @@ def render_body(infos: list[dict], wheels: list[Path], repo: str, run_url: str) 
 
     lines += ["", "### Installation", "", "```bash"]
     for wheel in wheels:
-        lines.append(f"pip install {wheel.name}")
+        lines.append(
+            f"pip install https://github.com/{repo}/releases/download/"
+            f"{tag}/{wheel.name}"
+        )
     lines += ["```", ""]
 
     lines += [
         "### Notes",
         "",
+        "- 这是开发验证构建，不是正式版；请勿用于生产发布。",
         "- `simu` wheel 为纯 CPU 构建，用于开发/测试。",
         "- `cuda` / `ascend` wheel 必须在与 base image 相同运行时（CUDA/CANN 版本一致）的环境中使用。",
         "- wheel 标签为 `linux_x86_64` / `linux_aarch64`；可在同一 base image 或 glibc 不旧于构建镜像的环境中安装。",
@@ -166,7 +197,7 @@ def main() -> int:
     wheels = validate_wheels(Path(args.wheel_dir), infos)
 
     tag = build_tag(infos, args.platform)
-    body = render_body(infos, wheels, args.repo, args.run_url)
+    body = render_body(infos, wheels, args.repo, args.run_url, tag)
 
     Path(args.output).write_text(body, encoding="utf-8")
     Path(args.tag_output).write_text(tag, encoding="utf-8")
