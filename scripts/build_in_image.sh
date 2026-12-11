@@ -131,7 +131,8 @@ if [[ -n "${SOURCE_DATE_EPOCH}" && "${SOURCE_DATE_EPOCH}" =~ ^[0-9]+$ ]]; then
 fi
 
 log "python -m build --wheel --no-isolation (PLATFORM=${PLATFORM}, UCM_BUILD_CPU_ARCH=${ARCH})"
-"${PY}" -m build --wheel --no-isolation --outdir "${OUT_DIR}"
+"${PY}" -m build --wheel --no-isolation --skip-dependency-check \
+  --outdir "${OUT_DIR}"
 
 mapfile -t wheels < <(find "${OUT_DIR}" -maxdepth 1 -type f -name '*.whl' | sort)
 if [[ ${#wheels[@]} -ne 1 ]]; then
